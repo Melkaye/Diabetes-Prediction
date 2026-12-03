@@ -1,0 +1,19 @@
+data:
+  path: data/diabetes.csv
+  target: Outcome
+  test_size: 0.2
+  random_state: 42
+mlflow:
+  experiment: diabetes_prediction
+  tracking_uri: sqlite:///mlflow.db
+model:
+  type: logistic_regression      # logistic_regression | random_forest | gradient_boosting
+  output_path: models/model.joblib
+  random_state: 42
+  logistic_regression: {C: 1.0, max_iter: 1000, class_weight: balanced}
+  random_forest: {n_estimators: 300, max_depth: 6, min_samples_leaf: 3, class_weight: balanced}
+  gradient_boosting: {n_estimators: 200, learning_rate: 0.05, max_depth: 3}
+thresholds:                      # adjust after your first run
+  accuracy: 0.70
+  recall: 0.55
+  roc_auc: 0.75
