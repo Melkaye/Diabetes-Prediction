@@ -4,3 +4,12 @@ mlflow.db
 mlartifacts/
 __pycache__/
 .venv/
+models/
+mlflow.db
+mlartifacts/
+mlruns/
+reports/
+.env
+.venv/
+__pycache__/
+.pytest_cache/

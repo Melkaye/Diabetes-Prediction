@@ -96,3 +96,9 @@ def test_run_training_logs_run_and_saves_model(config, data_path, trained, tmp_p
     assert set(metrics) >= {"accuracy", "precision", "recall", "f1_score", "roc_auc"}
     saved = joblib.load(cfg["model"]["output_path"])
     assert saved.predict(trained.X_test.head(3)).shape == (3,)
+
+def test_hyperparameters_come_from_the_config_file(config):
+    cfg = copy.deepcopy(config)
+    cfg["model"]["random_forest"]["n_estimators"] = 7
+    model, _ = build_model(cfg, "random_forest")
+    assert model.named_steps["clf"].n_estimators == 7

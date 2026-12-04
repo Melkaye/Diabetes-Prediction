@@ -1,16 +1,40 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pandas as pd
 import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
+REAL_DATA = ROOT / "data" / "diabetes.csv"      # tracked by DVC, not by Git
 
-# The real dataset first; the committed copy is the fallback for machines without DVC data
-DATA_CANDIDATES = [
-    ROOT / "data" / "diabetes.csv",
-    ROOT / "tests" / "fixtures" / "diabetes_sample.csv",
-]
+
+def make_synthetic_diabetes(n=768, seed=0):
+    """Synthetic data in the same format as diabetes.csv. Used only when the real
+    (DVC-tracked) file is absent, so the tests run on a fresh clone."""
+    rng = np.random.default_rng(seed)
+    glucose = np.clip(rng.normal(120, 30, n), 56, 199).round()
+    bmi = np.clip(rng.normal(32, 7, n), 18, 60).round(1)
+    age = np.clip(21 + rng.gamma(2.0, 6.5, n), 21, 81).round()
+    pedigree = np.clip(rng.lognormal(-0.9, 0.6, n), 0.08, 2.4).round(3)
+    logit = -10.3 + 0.06 * glucose + 0.06 * bmi + 0.02 * age + 0.3 * pedigree
+    outcome = (rng.random(n) < 1 / (1 + np.exp(-logit))).astype(int)
+    insulin = np.clip(rng.lognormal(4.6, 0.7, n), 15, 846).round()
+    skin = np.clip(rng.normal(29, 10, n), 7, 99).round()
+    insulin[rng.random(n) < 0.3] = 0            # zeros mean "not measured", as in the real file
+    skin[rng.random(n) < 0.2] = 0
+    return pd.DataFrame({
+        "Pregnancies": np.clip(rng.poisson(3.8, n), 0, 17),
+        "Glucose": glucose,
+        "BloodPressure": np.clip(rng.normal(69, 12, n), 30, 122).round(),
+        "SkinThickness": skin,
+        "Insulin": insulin,
+        "BMI": bmi,
+        "DiabetesPedigreeFunction": pedigree,
+        "Age": age,
+        "Outcome": outcome,
+    })
 
 
 @pytest.fixture(scope="session")
@@ -21,14 +45,12 @@ def config():
 
 
 @pytest.fixture(scope="session")
-def data_path():
-    for path in DATA_CANDIDATES:
-        if path.exists():
-            return path
-    pytest.fail(
-        "Diabetes dataset not found. Expected one of: "
-        + ", ".join(str(p) for p in DATA_CANDIDATES)
-    )
+def data_path(tmp_path_factory):
+    if REAL_DATA.exists():
+        return REAL_DATA
+    path = tmp_path_factory.mktemp("data") / "diabetes_synthetic.csv"
+    make_synthetic_diabetes().to_csv(path, index=False)
+    return path
 
 
 @pytest.fixture(scope="session")
