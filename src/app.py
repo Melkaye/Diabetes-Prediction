@@ -1,4 +1,4 @@
-"""Diabetes risk API with an LLM chat interface (local Ollama model by default).
+"""Diabetes risk API with an LLM chat interface (Nebius by default).
 
 Run:  python src/app.py     -> API docs at /docs, chat UI at /ui
 The risk number always comes from the trained model; the LLM only extracts the
@@ -24,15 +24,21 @@ MODEL_PATH = os.environ.get("MODEL_PATH", "models/model.joblib")
 MIN_FIELDS = 3        # minimum measurements needed for an estimate
 MAX_BATCH = 1000
 
-LLM_ERROR_HELP = (
-    "The language model request failed. If you use Ollama, check that it is running "
-    "(`open -a Ollama`) and that the model is pulled (`ollama list`)."
-)
-
 DISCLAIMER = (
     "This is an educational risk estimate from a statistical model trained on a small "
     "research dataset (768 people). It is not a diagnosis or medical advice. Please talk "
     "to a doctor or other qualified health professional about your health."
+)
+
+OUT_OF_SCOPE_MESSAGE = (
+    "I can only estimate diabetes risk from personal measurements, and I can't answer other "
+    "medical questions. If you'd like an estimate, tell me a few details such as your age, "
+    "BMI, 2-hour glucose, or blood pressure."
+)
+
+LLM_ERROR_HELP = (
+    "The language model request failed. Check LLM_PROVIDER in .env, your API key, and your "
+    "connection (or, if you use Ollama, that it is running)."
 )
 
 FIELD_HELP = {
@@ -152,10 +158,12 @@ class ChatInput(BaseModel):
 
 
 class ChatOutput(BaseModel):
-    status: str                                   # "ok" or "need_more"
+    status: str                                   # "ok", "need_more" or "out_of_scope"
     values: Dict[str, float]
     missing: List[str]
     problems: List[str]
+    clarifications: List[str] = []
+    message: Optional[str] = None                 # guidance when status is not "ok"
     probability: Optional[float] = None
     risk_level: Optional[str] = None
     explanation: Optional[str] = None
@@ -169,15 +177,31 @@ TOOL = {
     "description": "Record the measurements the user explicitly stated. Omit anything not stated.",
     "input_schema": {
         "type": "object",
-        "properties": {n: {"type": "number", "description": d} for n, d in FIELD_HELP.items()},
+        "properties": {
+            **{n: {"type": "number", "description": d} for n, d in FIELD_HELP.items()},
+            "in_scope": {
+                "type": "boolean",
+                "description": "true if the user wants a diabetes risk estimate from measurements; "
+                               "false for anything else (general medical questions, other diseases, "
+                               "unrelated topics).",
+            },
+            "unclear": {
+                "type": "array", "items": {"type": "string"},
+                "description": "Short notes on values the user mentioned that are ambiguous, "
+                               "approximate or in the wrong units, for example "
+                               "'sugar 148: unclear if fasting or 2-hour glucose'. Do not guess.",
+            },
+        },
     },
 }
 
 EXTRACT_SYSTEM = (
     "You extract medical measurements from a user's messages for a diabetes risk model. "
     "Call record_patient_data with only values the user explicitly states. Never guess, infer "
-    "or estimate a value. If a value is given in different units than the field description, "
-    "omit it. If the user corrects a value later, use the latest one."
+    "or estimate a value. If a value is ambiguous, approximate, or in different units than the "
+    "field description, do not record it; add a note to 'unclear' instead. Set in_scope to "
+    "false if the message is not a request for a diabetes risk estimate. If the user corrects "
+    "a value later, use the latest one."
 )
 
 EXPLAIN_SYSTEM = (
@@ -223,18 +247,43 @@ def explain(prob, used, missing, problems):
     return complete(EXPLAIN_SYSTEM, prompt)
 
 
+def needs_more_message(values, problems, clarifications):
+    wanted = "\n".join(f"- {n}: {d}" for n, d in FIELD_HELP.items())
+    got = ", ".join(values) or "nothing yet"
+    msg = (f"I need at least {MIN_FIELDS} measurements to give an estimate (so far: {got}). "
+           f"Tell me any of these:\n{wanted}")
+    if clarifications:
+        msg += "\n\nI wasn't sure about:\n" + "\n".join(f"- {c}" for c in clarifications)
+    if problems:
+        msg += "\n\nIgnored: " + "; ".join(problems)
+    return msg
+
+
 def analyze_message(text):
-    values, problems = validate_values(extract_features(text))
+    raw = dict(extract_features(text))
+    in_scope = raw.pop("in_scope", True)
+    if isinstance(in_scope, str):                       # small models sometimes return "false"
+        in_scope = in_scope.strip().lower() != "false"
+    unclear = raw.pop("unclear", None) or []
+    if isinstance(unclear, str):
+        unclear = [unclear]
+    unclear = [str(u) for u in unclear if u]
+
+    values, problems = validate_values(raw)
     missing = [f for f in FEATURES if f not in values]
+    base = {"values": values, "missing": missing, "problems": problems,
+            "clarifications": unclear, "message": None}
+
+    if in_scope is False and not values:
+        return {**base, "status": "out_of_scope", "message": OUT_OF_SCOPE_MESSAGE}
     if len(values) < MIN_FIELDS:
-        return {"status": "need_more", "values": values, "missing": missing, "problems": problems}
+        return {**base, "status": "need_more",
+                "message": needs_more_message(values, problems, unclear)}
+
     _, probs = run_model([values])
     prob = float(probs[0])
-    return {
-        "status": "ok", "values": values, "missing": missing, "problems": problems,
-        "probability": prob, "risk_level": risk_level(prob),
-        "explanation": explain(prob, values, missing, problems),
-    }
+    return {**base, "status": "ok", "probability": prob, "risk_level": risk_level(prob),
+            "explanation": explain(prob, values, missing, problems)}
 
 
 # ---------------------------------------------------------------- endpoints
@@ -287,6 +336,8 @@ def chat(body: ChatInput):
         return analyze_message(text)
     except HTTPException:
         raise
+    except RuntimeError as e:          # for example a missing API key
+        raise HTTPException(status_code=503, detail=str(e))
     except Exception:
         raise HTTPException(status_code=502, detail=LLM_ERROR_HELP)
 
@@ -322,20 +373,19 @@ def respond(message, history):
         r = analyze_message(text)
     except HTTPException as e:
         return str(e.detail)
+    except RuntimeError as e:          # for example a missing API key
+        return str(e)
     except Exception:
         return LLM_ERROR_HELP
 
-    if r["status"] == "need_more":
-        wanted = "\n".join(f"- {n}: {d}" for n, d in FIELD_HELP.items())
-        got = ", ".join(r["values"]) or "nothing yet"
-        note = ("\n\nIgnored: " + "; ".join(r["problems"])) if r["problems"] else ""
-        return (f"I need at least {MIN_FIELDS} measurements to give an estimate (so far: {got}). "
-                f"Tell me any of these:\n{wanted}{note}")
+    if r["status"] != "ok":
+        return r["message"]
 
     used = "\n".join(f"- {k}: {v:g}" for k, v in r["values"].items())
     filled = ("\n\nNot provided (typical training values used): " + ", ".join(r["missing"])) if r["missing"] else ""
+    unsure = ("\n\nNot used, because unclear:\n" + "\n".join(f"- {c}" for c in r["clarifications"])) if r["clarifications"] else ""
     return (f"**Estimated probability: {r['probability']:.0%}** ({r['risk_level']} risk band)\n\n"
-            f"{r['explanation']}\n\nValues used:\n{used}{filled}\n\n_{DISCLAIMER}_")
+            f"{r['explanation']}\n\nValues used:\n{used}{filled}{unsure}\n\n_{DISCLAIMER}_")
 
 
 def mount_ui(fastapi_app):

@@ -1,9 +1,10 @@
-"""LLM helpers. Default provider: a free local model served by Ollama.
+"""LLM helpers. Providers: nebius (default), ollama (local, free), anthropic.
 
-Environment variables (read from .env):
-  LLM_PROVIDER     ollama (default) or anthropic
+Environment variables (read from .env, never hardcode keys):
+  LLM_PROVIDER     nebius | ollama | anthropic
   LLM_MODEL        model name; defaults depend on the provider
-  OLLAMA_BASE_URL  default http://localhost:11434/v1
+  NEBIUS_API_KEY   required for nebius;  NEBIUS_BASE_URL optional
+  OLLAMA_BASE_URL  optional, default http://localhost:11434/v1
 """
 import json
 import os
@@ -13,20 +14,37 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DEFAULT_MODELS = {"ollama": "llama3.1", "anthropic": "claude-sonnet-5-5"}
+DEFAULT_MODELS = {
+    "nebius": "meta-llama/Llama-3.3-70B-Instruct",   # check the exact ID in the Nebius console
+    "ollama": "llama3.1",
+    "anthropic": "claude-sonnet-5-5",
+}
 
 
 def provider():
-    return os.environ.get("LLM_PROVIDER", "ollama").lower()
+    return os.environ.get("LLM_PROVIDER", "nebius").lower()
 
 
 def model_name():
-    return os.environ.get("LLM_MODEL") or DEFAULT_MODELS[provider()]
+    p = provider()
+    if p not in DEFAULT_MODELS:
+        raise RuntimeError(f"Unknown LLM_PROVIDER '{p}'. Use nebius, ollama or anthropic.")
+    return os.environ.get("LLM_MODEL") or DEFAULT_MODELS[p]
 
 
 @lru_cache(maxsize=1)
 def get_client():
     p = provider()
+    if p == "nebius":
+        key = os.environ.get("NEBIUS_API_KEY")
+        if not key:
+            raise RuntimeError("NEBIUS_API_KEY is not set. Add it to your .env file.")
+        from openai import OpenAI
+        return OpenAI(
+            base_url=os.environ.get("NEBIUS_BASE_URL", "https://api.tokenfactory.nebius.com/v1/"),
+            api_key=key,
+            timeout=60,
+        )
     if p == "ollama":
         from openai import OpenAI
         return OpenAI(
@@ -36,10 +54,10 @@ def get_client():
         )
     if p == "anthropic":
         if not os.environ.get("ANTHROPIC_API_KEY"):
-            raise RuntimeError("ANTHROPIC_API_KEY is not set.")
+            raise RuntimeError("ANTHROPIC_API_KEY is not set. Add it to your .env file.")
         from anthropic import Anthropic
         return Anthropic()
-    raise RuntimeError(f"Unknown LLM_PROVIDER '{p}'. Use 'ollama' or 'anthropic'.")
+    raise RuntimeError(f"Unknown LLM_PROVIDER '{p}'. Use nebius, ollama or anthropic.")
 
 
 def _json_from_text(text):
@@ -67,6 +85,7 @@ def call_tool(system, user_text, tool):
         )
         return next((dict(b.input) for b in r.content if b.type == "tool_use"), {})
 
+    # nebius and ollama share the OpenAI-compatible chat API
     r = client.chat.completions.create(
         model=model_name(), temperature=0,
         messages=[{"role": "system", "content": system},

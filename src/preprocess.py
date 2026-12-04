@@ -12,17 +12,45 @@ TARGET = "Outcome"
 # A value of 0 is physiologically impossible for these columns: it means "not measured"
 ZERO_AS_MISSING = ["Glucose", "BloodPressure", "SkinThickness", "Insulin", "BMI"]
 
+TARGET_LABELS = {
+    "0": 0, "1": 1, "false": 0, "true": 1, "no": 0, "yes": 1,
+    "negative": 0, "positive": 1,
+    "tested_negative": 0, "tested_positive": 1,
+    "non-diabetic": 0, "diabetic": 1,
+}
+
+
+def encode_target(series):
+    """Encode a label column as 0/1 integers. Accepts 0/1, booleans and common text
+    labels such as 'tested_positive'. Returns a new Series; the input is not modified."""
+    if series.isna().any():
+        raise ValueError("Target contains missing values")
+
+    if pd.api.types.is_bool_dtype(series):
+        encoded = series.astype(int)
+    elif pd.api.types.is_numeric_dtype(series):
+        encoded = series.astype(int) if (series % 1 == 0).all() else series
+    else:
+        mapped = series.astype(str).str.strip().str.lower().map(TARGET_LABELS)
+        if mapped.isna().any():
+            unknown = sorted(series[mapped.isna()].astype(str).unique())
+            raise ValueError(f"Unrecognized target labels: {unknown}")
+        encoded = mapped.astype(int)
+
+    if not set(encoded.unique()) <= {0, 1}:
+        raise ValueError("Target must contain only 0 and 1")
+    return encoded.rename(series.name)
+
 
 def load_data(path, target=TARGET):
-    """Load the CSV and check it has the expected columns and a binary target."""
+    """Load the CSV, check the columns, and return it with a 0/1 target."""
     df = pd.read_csv(path)
     missing = [c for c in FEATURES + [target] if c not in df.columns]
     if missing:
         raise ValueError(f"Missing columns in {path}: {missing}")
     if df.empty:
         raise ValueError("Dataset is empty")
-    if not set(df[target].dropna().unique()) <= {0, 1}:
-        raise ValueError(f"Target '{target}' must contain only 0 and 1")
+    df[target] = encode_target(df[target])
     return df
 
 

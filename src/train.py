@@ -53,6 +53,7 @@ def run_training(cfg, model_type=None):
     raw_path = d["path"]
     df = clean_data(load_data(raw_path, d["target"]))
     X, y = split_xy(df, d["target"])
+    X = X.astype("float64")      # lets the logged model schema accept missing values
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=d["test_size"], random_state=d["random_state"], stratify=y
     )
