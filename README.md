@@ -162,6 +162,8 @@ python src/app.py                         # start the application
 ```
 
 Then open:
+The chat page lists the accepted measurements, their units and their valid ranges above the
+message box, so you can see what to enter before you type.
 
 - **Chat interface:** http://localhost:8000/ui (type your message in the box at the bottom)
 - **Interactive API docs:** http://localhost:8000/docs
@@ -233,6 +235,19 @@ docker run --rm -p 7860:7860 --env-file .env diabetes-app
 Open http://localhost:7860/ui. The API key is passed at run time and is never baked into
 the image. With Ollama on your computer, add
 `-e OLLAMA_BASE_URL=http://host.docker.internal:11434/v1`.
+
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `Address already in use` on port 8000 | An earlier copy of the app is still running. Stop it with `kill $(lsof -ti :8000)`, or start on another port with `PORT=8001 python src/app.py` |
+| `/chat` returns 502 "The language model request failed" | The full error is printed in the terminal where the app runs. Check that Ollama is running (`open -a Ollama`) or that `NEBIUS_API_KEY` is set, that `LLM_MODEL` matches `ollama list` (or the Nebius console), and restart the app after any `.env` change |
+| `/chat` returns 503 "API key is not set" | Add the key to `.env`, or switch to `LLM_PROVIDER=ollama` |
+| `Model not found ... Run python src/train.py first` | Train the model first, and run from the project root |
+| `ModuleNotFoundError` | Activate `.venv` and run `python -m pip install -r requirements.txt` |
+| `Failed to build pillow pydantic-core` | You are not on Python 3.12; recreate `.venv` with `python3.12` |
+
 
 ## Results summary
 
