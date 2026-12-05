@@ -386,8 +386,3 @@ Medium and High bands are illustrative labels.
 Smith, J.W., Everhart, J.E., Dickson, W.C., Knowler, W.C., & Johannes, R.S. (1988). Using
 the ADAP learning algorithm to forecast the onset of diabetes mellitus. *Proceedings of the
 Symposium on Computer Applications and Medical Care*, 261-265. IEEE Computer Society Press.
-
-## License
-
-Add a license (for example MIT), or remove this section. Check the dataset's own license on its
-Kaggle page before redistributing the data.
