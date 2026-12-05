@@ -17,6 +17,9 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from llm import call_tool, complete
 from preprocess import FEATURES, clean_data
+import logging
+
+logger = logging.getLogger("diabetes-app")
 
 load_dotenv()
 
@@ -340,6 +343,9 @@ def chat(body: ChatInput):
         raise HTTPException(status_code=503, detail=str(e))
     except Exception:
         raise HTTPException(status_code=502, detail=LLM_ERROR_HELP)
+    except Exception:
+        logger.exception("Chat request failed")
+        raise HTTPException(status_code=502, detail=LLM_ERROR_HELP)
 
 
 @app.get("/model-info")
@@ -377,6 +383,9 @@ def respond(message, history):
         return str(e)
     except Exception:
         return LLM_ERROR_HELP
+    except Exception:
+        logger.exception("Chat request failed")
+        return LLM_ERROR_HELP
 
     if r["status"] != "ok":
         return r["message"]
@@ -387,6 +396,27 @@ def respond(message, history):
     return (f"**Estimated probability: {r['probability']:.0%}** ({r['risk_level']} risk band)\n\n"
             f"{r['explanation']}\n\nValues used:\n{used}{filled}{unsure}\n\n_{DISCLAIMER}_")
 
+def input_guide():
+    rows = "\n".join(
+        f"| **{name}** | {FIELD_HELP[name]} | {VALID_RANGES[name][0]} to {VALID_RANGES[name][1]} |"
+        for name in FEATURES
+    )
+    return (
+        "### What to tell me\n"
+        f"Describe yourself in your own words and include **at least {MIN_FIELDS}** of these "
+        "measurements. The more you give, the better the estimate. Anything you leave out is "
+        "filled in with typical values from the training data.\n\n"
+        "| Measurement | What it is | Accepted range |\n|---|---|---|\n"
+        f"{rows}\n\n"
+        "**Tips**\n"
+        "- Give numbers with their meaning, for example *\"2-hour glucose 148\"* or *\"BMI 32.5\"*.\n"
+        "- Glucose here means the 2-hour reading from an oral glucose tolerance test, not a "
+        "fasting or home-meter reading.\n"
+        "- Don't enter 0 for something you don't know. Leave it out.\n"
+        "- You can add details over several messages, and correct a value later.\n"
+        "- I can only estimate diabetes risk, not answer other medical questions."
+    )
+
 
 def mount_ui(fastapi_app):
     try:
@@ -394,7 +424,8 @@ def mount_ui(fastapi_app):
     except ImportError:
         return fastapi_app   # the API still works without Gradio
     demo = gr.ChatInterface(
-        fn=respond, type="messages", title="Diabetes Risk Estimator", description=DISCLAIMER,
+        fn=respond, type="messages", title="Diabetes Risk Estimator",
+        description=input_guide() + "\n\n_" + DISCLAIMER + "_",
         examples=["I'm 45, BMI 32.5, 2-hour glucose 148 mg/dL, blood pressure 72, 3 pregnancies"],
     )
     return gr.mount_gradio_app(fastapi_app, demo, path="/ui")
